@@ -83,10 +83,20 @@
   .toolbar select{width:auto}
   .modal{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:center;justify-content:center;padding:16px;z-index:10}
   .modal.show{display:flex}
-  .modal .card{width:100%;max-width:420px;margin:0}
+  .modal .card{width:100%;max-width:420px;margin:0;max-height:calc(100dvh - 32px);overflow-y:auto;-webkit-overflow-scrolling:touch}
   .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
   .chip{padding:5px 10px;border-radius:99px;background:var(--bg);border:1px solid var(--line);font-size:13px;display:flex;gap:6px;align-items:center}
   .chip button{background:none;border:0;color:var(--muted);cursor:pointer;padding:0;font-size:14px}
+  .caprows{margin-top:8px;display:flex;flex-direction:column;gap:6px}
+  .caprow{display:flex;align-items:center;gap:8px}
+  .caprow .nm{flex:1;min-width:0;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;display:flex;align-items:center;gap:8px}
+  .caprow .nm .dot{width:10px;height:10px;border-radius:50%;flex:none}
+  .caprow input{width:110px;flex:none;padding:8px 10px;text-align:right}
+  .caprow button{background:none;border:0;color:var(--muted);cursor:pointer;font-size:18px;padding:0 4px;flex:none}
+  .cats .top .capinfo{font-size:12px;margin-top:2px;display:block;text-align:right}
+  .cats .c.warn .capinfo{color:var(--warn)}
+  .cats .c.over .capinfo, .cats .c.over .top span:last-child{color:var(--bad)}
+  .cats .c.over .b > div{background:var(--bad)!important}
   .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
   .toast.show{opacity:1}
   @media (max-width:520px){
@@ -208,8 +218,8 @@
     <label for="currencyInput">Currency</label>
     <input id="currencyInput" maxlength="6" placeholder="SAR">
     <div style="margin-top:14px">
-      <label>Categories</label>
-      <div class="chips" id="catChips"></div>
+      <label>Categories · monthly cap (leave empty for no cap)</label>
+      <div class="caprows" id="catChips"></div>
       <div class="row" style="margin-top:10px">
         <input id="newCat" placeholder="New category">
         <button class="btn ghost" id="addCat" type="button">Add</button>
@@ -252,7 +262,7 @@
   const state = {
     db: null, mode: "loading", month: monthKey(new Date()),
     expenses: [], prevTotal: null, budget: null,
-    settings: { currency: "SAR", categories: DEFAULT_CATS.slice() },
+    settings: { currency: "SAR", categories: DEFAULT_CATS.slice(), caps: {} },
     editingId: null, confirmId: null, readOnly: false,
     unsubMonth: null, unsubBudget: null, unsubPeriods: null,
 allExp: [], periods: [], budgets: {}, segIdx: null, seg: null, _segs: [], _idx: 0
@@ -378,6 +388,7 @@ if(state.mode==="local"){ lsSet("exp.periods", lsGet("exp.periods",[]).filter(d=
 await state.db.doc("periods/"+date).delete();
 }
   async function saveSettings(s){
+    if(!s.caps||typeof s.caps!=="object") s.caps={};
     state.settings = s; render(); fillCats();
     if(state.mode==="local"){ lsSet("exp.settings", s); return; }
     await state.db.doc("settings/main").set(s);
@@ -435,11 +446,21 @@ $("newMonthBar").style.display = (state.readOnly || state.mode==="loading") ? "n
     // categories
     const byCat = {};
     state.expenses.forEach(e=>{ byCat[e.category||"Other"]=(byCat[e.category||"Other"]||0)+(Number(e.amount)||0); });
-    const rows = Object.entries(byCat).sort((a,b)=>b[1]-a[1]);
-    const max = rows.length? rows[0][1] : 1;
-    $("cats").innerHTML = rows.length ? rows.map(([c,v])=>`
+    const caps = state.settings.caps||{};
+    Object.keys(caps).forEach(c=>{ if(caps[c]>0 && state.settings.categories.includes(c) && !(c in byCat)) byCat[c]=0; });
+    const rows = Object.entries(byCat).sort((a,b)=>b[1]-a[1] || (caps[b[0]]||0)-(caps[a[0]]||0));
+    const max = rows.length && rows[0][1]>0 ? rows[0][1] : 1;
+    $("cats").innerHTML = rows.length ? rows.map(([c,v])=>{
+      const cap = Number(caps[c])||0;
+      if(!cap) return `
       <div class="c"><div class="top"><span>${esc(c)}</span><span>${fmt(v)} · ${total?Math.round(v/total*100):0}%</span></div>
-      <div class="b"><div style="width:${v/max*100}%;background:${catColor(c)}"></div></div></div>`).join("")
+      <div class="b"><div style="width:${v/max*100}%;background:${catColor(c)}"></div></div></div>`;
+      const pct = v/cap*100, left = cap-v, cls = left<0 ? "over" : (pct>=80 ? "warn" : "");
+      const info = left<0 ? `Over cap by ${fmt(-left)}` : `${fmt(left)} left · ${Math.round(pct)}% used`;
+      return `
+      <div class="c ${cls}"><div class="top"><span>${esc(c)}</span><span>${fmt(v)} / ${fmt(cap)}<span class="capinfo">${info}</span></span></div>
+      <div class="b"><div style="width:${Math.min(100,pct)}%;background:${catColor(c)}"></div></div></div>`;
+    }).join("")
       : `<div class="empty">Nothing yet this month</div>`;
 
     // list
@@ -491,9 +512,13 @@ $("newMonthBar").style.display = (state.readOnly || state.mode==="loading") ? "n
     if(who){ lsSet("exp.lastWho", who); const w=lsGet("exp.who",[]); if(!w.includes(who)){ w.push(who); lsSet("exp.who", w.slice(-10)); } }
     $("submitBtn").disabled=true;
     try{
-      const wasEdit = !!state.editingId;
+      const wasEdit = !!state.editingId, editId = state.editingId;
+      const cap = Number((state.settings.caps||{})[data.category])||0;
+      const spentAfter = cap && state.seg && inSeg(data, state.seg) ? state.expenses.filter(e=>e.id!==editId && (e.category||"Other")===data.category).reduce((s,e)=>s+(Number(e.amount)||0),0) + amount : 0;
       await saveExpense(data, state.editingId);
       if(state.seg && !inSeg(data, state.seg)){ const tg=state._segs.find(s=>inSeg(data,s)); toast("Saved to "+(tg?segName(tg):"another month")); }
+else if(cap && spentAfter>cap) toast(`${data.category} is over its cap by ${fmt(spentAfter-cap)}`);
+else if(cap && spentAfter>=cap*0.8) toast(`${wasEdit?"Updated":"Added"} · ${fmt(cap-spentAfter)} left in ${data.category}`);
 else toast(wasEdit?"Expense updated":"Expense added");
       const keepCat = $("fCat").value;
       resetForm(); $("fCat").value = keepCat; $("fAmount").focus();
@@ -578,24 +603,27 @@ catch(e){ note("Couldn't undo ("+(e&&e.code)+").", true); }
   });
 
   // Settings modal
-  let draftCats=[];
+  let draftCats=[], draftCaps={};
+  function readCapInputs(){ document.querySelectorAll("#catChips input[data-cap]").forEach(inp=>{ const c=draftCats[+inp.dataset.cap], v=num(inp.value); if(c===undefined) return; if(v>0) draftCaps[c]=Math.round(v*100)/100; else delete draftCaps[c]; }); }
   function drawChips(){
-    $("catChips").innerHTML = draftCats.map((c,i)=>`<span class="chip"><span class="dot" style="background:${PALETTE[i%PALETTE.length]}"></span>${esc(c)}<button data-rm="${i}" aria-label="Remove">×</button></span>`).join("");
+    $("catChips").innerHTML = draftCats.map((c,i)=>`<div class="caprow"><span class="nm"><span class="dot" style="background:${PALETTE[i%PALETTE.length]}"></span>${esc(c)}</span><input data-cap="${i}" type="text" inputmode="decimal" placeholder="No cap" value="${draftCaps[c]>0?draftCaps[c]:""}" aria-label="Monthly cap for ${esc(c)}"><button data-rm="${i}" type="button" aria-label="Remove ${esc(c)}">×</button></div>`).join("");
   }
   $("openSettings").addEventListener("click", ()=>{
-    draftCats = state.settings.categories.slice();
+    draftCats = state.settings.categories.slice(); draftCaps = Object.assign({}, state.settings.caps||{});
     $("currencyInput").value = state.settings.currency; drawChips();
     $("settingsModal").classList.add("show");
   });
-  $("catChips").addEventListener("click", ev=>{ const b=ev.target.closest("button[data-rm]"); if(!b) return; draftCats.splice(+b.dataset.rm,1); drawChips(); });
-  function addCat(){ const v=$("newCat").value.trim().slice(0,30); if(v && !draftCats.includes(v)){ draftCats.push(v); drawChips(); } $("newCat").value=""; }
+  $("catChips").addEventListener("click", ev=>{ const b=ev.target.closest("button[data-rm]"); if(!b) return; readCapInputs(); const c=draftCats[+b.dataset.rm]; draftCats.splice(+b.dataset.rm,1); delete draftCaps[c]; drawChips(); });
+  function addCat(){ readCapInputs(); const v=$("newCat").value.trim().slice(0,30); if(v && !draftCats.includes(v)){ draftCats.push(v); drawChips(); } $("newCat").value=""; }
   $("addCat").addEventListener("click", addCat);
   $("newCat").addEventListener("keydown", e=>{ if(e.key==="Enter"){ e.preventDefault(); addCat(); } });
   $("settingsCancel").addEventListener("click", ()=>$("settingsModal").classList.remove("show"));
   $("settingsSave").addEventListener("click", async ()=>{
+    readCapInputs();
     if(!draftCats.length){ toast("Keep at least one category"); return; }
     $("settingsModal").classList.remove("show");
-    try{ await saveSettings({ currency: ($("currencyInput").value.trim()||"SAR").slice(0,6), categories: draftCats.slice() }); toast("Settings saved"); }
+    const caps={}; draftCats.forEach(c=>{ if(draftCaps[c]>0) caps[c]=draftCaps[c]; });
+    try{ await saveSettings({ currency: ($("currencyInput").value.trim()||"SAR").slice(0,6), categories: draftCats.slice(), caps }); toast("Settings saved"); }
     catch(e){ note("Couldn't save settings ("+(e&&e.code)+").", true); }
   });
   document.querySelectorAll(".modal").forEach(m=>m.addEventListener("click", e=>{ if(e.target===m) m.classList.remove("show"); }));
@@ -678,7 +706,7 @@ catch(e){ note("Couldn't undo ("+(e&&e.code)+").", true); }
   }
   function startLocal(){
     state.mode="local";
-    const s=lsGet("exp.settings",null); if(s) state.settings=s;
+    const s=lsGet("exp.settings",null); if(s){ state.settings=s; if(!s.caps||typeof s.caps!=="object") s.caps={}; }
     fillCats(); footer();
     subscribeMonth();
   }
@@ -704,7 +732,7 @@ catch(e){ note("Couldn't undo ("+(e&&e.code)+").", true); }
     }
     lsSet("exp.sync", code); keepCodeInUrl(code);
     db.doc("settings/main").onSnapshot(s=>{
-      if(s.exists){ const d=s.data(); state.settings = { currency: d.currency||"SAR", categories: Array.isArray(d.categories)&&d.categories.length? d.categories.slice() : DEFAULT_CATS.slice() }; fillCats(); render(); }
+      if(s.exists){ const d=s.data(); state.settings = { currency: d.currency||"SAR", categories: Array.isArray(d.categories)&&d.categories.length? d.categories.slice() : DEFAULT_CATS.slice(), caps: (d.caps&&typeof d.caps==="object")? Object.assign({},d.caps) : {} }; fillCats(); render(); }
     }, ()=>{});
     note(""); footer(); startStreams(); subscribeMonth();
   }
