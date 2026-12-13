@@ -81,6 +81,19 @@
   .note.err{background:var(--bad-soft)}
   .toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:12px}
   .toolbar select{width:auto}
+  .ana-head{background:var(--accent-soft);border-radius:10px;padding:12px;margin-bottom:12px}
+  .ana-head .big{font-size:20px;font-weight:700;font-variant-numeric:tabular-nums}
+  .ana-head .sm{font-size:13px;color:var(--muted)}
+  .ana-sec{font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;margin:14px 0 6px}
+  .ana-it{display:flex;gap:10px;padding:9px 0;border-top:1px solid var(--line)}
+  .ana-sec + .ana-it{border-top:0}
+  .ana-it .tg{flex:none;font-size:11px;font-weight:700;padding:3px 7px;border-radius:99px;height:fit-content;margin-top:1px}
+  .ana-it .tg.leak{background:var(--bad-soft);color:var(--bad)}
+  .ana-it .tg.watch{background:rgba(245,158,11,.15);color:var(--warn)}
+  .ana-it .tg.save{background:var(--accent-soft);color:var(--accent)}
+  .ana-it .tg.good{background:var(--accent-soft);color:var(--accent)}
+  .ana-it .t{font-weight:600;font-size:14px}
+  .ana-it .d{font-size:13px;color:var(--muted);margin-top:2px}
   .modal{position:fixed;inset:0;background:rgba(0,0,0,.4);display:none;align-items:center;justify-content:center;padding:16px;z-index:10}
   .modal.show{display:flex}
   .modal .card{width:100%;max-width:420px;margin:0;max-height:calc(100dvh - 32px);overflow-y:auto;-webkit-overflow-scrolling:touch}
@@ -166,7 +179,10 @@
   </section>
 
   <section class="card">
-    <h2>By category</h2>
+    <div class="toolbar">
+      <h2 style="margin:0">By category</h2>
+      <button class="btn ghost" id="analyzeBtn" type="button" style="padding:8px 12px">Analyze month</button>
+    </div>
     <div class="cats" id="cats"><div class="empty">Nothing yet this month</div></div>
   </section>
 
@@ -198,6 +214,14 @@
 </div>
 </div>
 </div>
+</div>
+
+<div class="modal" id="anaModal">
+  <div class="card">
+    <h2 id="anaTitle">Month analysis</h2>
+    <div id="anaBody"></div>
+    <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn" id="anaClose" type="button">Close</button></div>
+  </div>
 </div>
 
 <div class="modal" id="budgetModal">
@@ -497,7 +521,7 @@ $("newMonthBar").style.display = (state.readOnly || state.mode==="loading") ? "n
     state.editingId=null;
     $("form").reset();
     $("fDate").value = (!state.seg || isLatest()) ? today() : state.seg.start;
-    $("fWho").value = lsGet("exp.lastWho","");
+    $("fWho").value = "";
     $("formTitle").textContent="Add expense"; $("submitBtn").textContent="Add";
     $("cancelEdit").style.display="none";
   }
@@ -601,6 +625,128 @@ catch(e){ note("Couldn't undo ("+(e&&e.code)+").", true); }
     const v = num($("budgetInput").value); $("budgetModal").classList.remove("show");
     try{ await saveBudget(v>0? Math.round(v*100)/100 : null); toast("Budget saved"); }catch(e){ note("Couldn't save budget ("+(e&&e.code)+").", true); }
   });
+
+  // ---------- Month analysis (this month on its own) ----------
+  const FUN_RX = /(dining|restaurant|eat|food out|cafe|caf[eé]|coffee|delivery|takeaway|take-away|shopping|clothes|entertain|fun|game|travel|trip|outing|gift|beauty|salon|snack|sweets|مطعم|مطاعم|قهوة|كافيه|تسوق|ترفيه|سفر|توصيل)/i;
+  const ESS_RX = /(rent|housing|mortgage|utilit|electric|water|internet|bill|subscri|school|education|tuition|health|medical|pharm|insurance|loan|اشتراك|فاتورة|إيجار|ايجار|كهرباء|مدرسة|صحة|تأمين)/i;
+  function analyzeMonth(){
+    const ex = state.expenses.filter(e=>Number(e.amount)>0), g = state.seg;
+    const caps = state.settings.caps||{};
+    const sum = a=>a.reduce((s,e)=>s+(Number(e.amount)||0),0);
+    const total = sum(ex), r0 = v=>Math.round(v);
+    const out = {leak:[], watch:[], save:[], good:[], head:null};
+    if(!ex.length){ out.head = {big:"Nothing to analyze yet", sm:"Add some expenses for this month first."}; return out; }
+
+    // period length and pace (only while the month is still running)
+    const t = today(); let days=0, elapsed=0, open=false;
+    if(g){
+      const end = g.end || (g.cal ? shiftMonth(g.key,1)+"-01" : addDays(g.start,30));
+      days = Math.round((new Date(end+"T00:00")-new Date(g.start+"T00:00"))/864e5);
+      open = !g.end && t>=g.start && t<end;
+      elapsed = open ? Math.round((new Date(t+"T00:00")-new Date(g.start+"T00:00"))/864e5)+1 : days;
+    }
+    const projF = (open && elapsed>=5 && elapsed<days) ? days/elapsed : 1;
+    // fixed costs (rent, bills, school…) happen once a month, so only day-to-day spending is projected
+    const isFixed = e=>ESS_RX.test(e.category||"") || ESS_RX.test(e.note||"");
+    const fixedTotal = sum(ex.filter(isFixed)), flex = total-fixedTotal;
+    const proj = fixedTotal + flex*projF;
+
+    // by category
+    const byCat = {}; ex.forEach(e=>{ const c=e.category||"Other"; (byCat[c]=byCat[c]||[]).push(e); });
+    const cats = Object.entries(byCat).map(([c,a])=>({c, a, v:sum(a), n:a.length})).sort((x,y)=>y.v-x.v);
+    const fun = cats.filter(x=>FUN_RX.test(x.c) && !ESS_RX.test(x.c));
+    const funTotal = fun.reduce((s,x)=>s+x.v,0);
+
+    // header
+    const b = state.budget;
+    let sm = `${ex.length} expenses · day-to-day spending ${fmt(r0(flex/Math.max(1,elapsed)))}/day`;
+    if(fixedTotal>0) sm += ` (plus ${fmt(fixedTotal)} fixed costs)`;
+    if(projF>1) sm += ` · at this pace about ${fmt(r0(proj))} by month end`;
+    out.head = {big: fmt(total)+" spent", sm};
+
+    // budget
+    if(b){
+      if(total>b) out.leak.push({t:`Over budget by ${fmt(total-b)}`, d:`You set ${fmt(b)} for this month.`});
+      else if(projF>1 && proj>b) out.watch.push({t:`On track to pass the budget`, d:`At today's pace you'd finish near ${fmt(r0(proj))}, about ${fmt(r0(proj-b))} over ${fmt(b)}. Keeping day-to-day spending to ${fmt(r0((b-total)/Math.max(1,days-elapsed)))}/day for the rest of the month keeps you inside it.`});
+      else out.good.push({t:`Inside budget`, d:`${fmt(b-total)} left of ${fmt(b)}${projF>1?`; pace points to about ${fmt(r0(proj))} by month end`:""}.`});
+    } else out.watch.push({t:"No budget set", d:"Set a monthly budget so the app can warn you early when spending runs ahead."});
+
+    // caps
+    cats.forEach(x=>{ const cap=Number(caps[x.c])||0; if(!cap) return;
+      const xp = ESS_RX.test(x.c) ? x.v : x.v*projF;
+      if(x.v>cap) out.leak.push({t:`${x.c} is over its cap`, d:`${fmt(x.v)} spent against a ${fmt(cap)} cap (${fmt(x.v-cap)} over).`});
+      else if(xp>cap) out.watch.push({t:`${x.c} heading past its cap`, d:`${fmt(x.v)} so far of ${fmt(cap)}; at this pace it ends near ${fmt(r0(xp))}.`});
+    });
+
+    // biggest category share
+    const top = cats[0];
+    if(top && total>0 && top.v/total>=0.4 && cats.length>1 && !ESS_RX.test(top.c))
+      out.watch.push({t:`${top.c} is ${r0(top.v/total*100)}% of the month`, d:`${fmt(top.v)} across ${top.n} expense${top.n>1?"s":""}. This is the category where a cut moves the total most.`});
+
+    // repeated habits: same note (or same category with small amounts) 3+ times
+    const habits = {};
+    ex.forEach(e=>{ const n=(e.note||"").trim().toLowerCase().replace(/\s+/g," "); if(n.length>=2){ (habits[n]=habits[n]||{label:e.note.trim(), a:[]}).a.push(e); } });
+    const habitList = Object.values(habits).filter(h=>h.a.length>=3 && !h.a.some(isFixed)).map(h=>({label:h.label, n:h.a.length, v:sum(h.a), a:h.a})).filter(h=>h.v>=Math.max(100,total*0.02)).sort((x,y)=>y.v-x.v).slice(0,3);
+    const habitIds = new Set(); habitList.forEach(h=>h.a.forEach(e=>habitIds.add(e)));
+    habitList.forEach(h=>{ out.leak.push({t:`"${h.label}" ${h.n} times`, d:`${fmt(h.v)} this month, about ${fmt(r0(h.v/h.n))} each.`}); out.save.push({t:`Halve "${h.label}"`, d:`Saves about ${fmt(r0(h.v*projF/2))} a month.`, amt:h.v*projF/2}); });
+
+    // small purchases that add up
+    const median = ex.map(e=>Number(e.amount)).sort((a,b)=>a-b)[Math.floor(ex.length/2)];
+    const smallLim = Math.max(30, Math.min(100, median));
+    const small = ex.filter(e=>Number(e.amount)<=smallLim);
+    if(small.length>=6 && sum(small)>=total*0.08)
+      out.leak.push({t:`${small.length} small purchases add up`, d:`Each was ${fmt(r0(smallLim))} or less, but together they're ${fmt(sum(small))} (${r0(sum(small)/total*100)}% of the month).`});
+
+    // nice-to-have spending
+    if(funTotal>0){
+      const share = funTotal/total;
+      const names = fun.slice(0,3).map(x=>`${x.c} ${fmt(x.v)} (${x.n}×)`).join(", ");
+      if(share>=0.25) out.leak.push({t:`Nice-to-haves are ${r0(share*100)}% of spending`, d:names+"."});
+      else out.good.push({t:`Nice-to-haves kept to ${r0(share*100)}%`, d:names+"."});
+      const funRest = fun.reduce((s,x)=>s+sum(x.a.filter(e=>!habitIds.has(e))),0);  // habits already counted above
+      const cut = funRest*projF*0.25;
+      if(cut>=50) out.save.push({t:`Trim nice-to-haves by a quarter`, d:`${fun.map(x=>x.c).slice(0,3).join(", ")}${habitList.length?" (not counting the habits above)":""}: saves about ${fmt(r0(cut))} a month.`, amt:cut});
+      fun.filter(x=>x.n>=6).slice(0,2).forEach(x=>out.watch.push({t:`${x.c}: ${x.n} times this month`, d:`Averaging ${fmt(r0(x.v/x.n))} each. Setting a weekly limit for it is the easiest saving.`}));
+    }
+
+    // subscriptions
+    const subs = ex.filter(e=>/subscri|bill|اشتراك/i.test(e.category||"")||/subscri|netflix|spotify|shahid|osn|youtube|icloud|google one|apple|disney|chatgpt|claude|prime|anghami|gym|اشتراك/i.test(e.note||""));
+    if(subs.length) out.watch.push({t:`${subs.length} bill${subs.length>1?"s":""} / subscription${subs.length>1?"s":""}: ${fmt(sum(subs))}`, d:`Check each one is still used: ${subs.slice(0,5).map(e=>(e.note||e.category)+" "+fmt(e.amount)).join(", ")}${subs.length>5?"…":""}.`});
+
+    // biggest single expenses
+    const big = ex.slice().sort((a,b)=>b.amount-a.amount).slice(0,3).filter(e=>Number(e.amount)>=total*0.1);
+    if(big.length) out.watch.push({t:`Biggest single expenses`, d: big.map(e=>`${fmt(e.amount)} ${e.category}${e.note?" ("+e.note+")":""}`).join(" · ")});
+
+    // weekend (Fri/Sat)
+    const wk = ex.filter(e=>{ const d=new Date(e.date+"T00:00").getDay(); return d===5||d===6; });
+    if(wk.length>=3 && sum(wk)/total>=0.45 && !ESS_RX.test((top&&top.c)||""))
+      out.watch.push({t:`Weekends take ${r0(sum(wk)/total*100)}%`, d:`${fmt(sum(wk))} spent on Fridays and Saturdays. Planning weekend outings ahead usually trims this.`});
+
+    // uncategorised
+    const other = byCat["Other"] ? sum(byCat["Other"]) : 0;
+    if(other/total>=0.15) out.watch.push({t:`${r0(other/total*100)}% is in "Other"`, d:`${fmt(other)} has no real category, so it's hard to see where it went. Give these a proper category.`});
+
+    // caps missing on big flexible categories
+    const noCap = cats.filter(x=>!caps[x.c] && !ESS_RX.test(x.c) && !fun.includes(x) && x.c!=="Other" && x.v>=Math.max(flex*0.15,200)).slice(0,2);
+    noCap.forEach(x=>out.save.push({t:`Set a cap on ${x.c}`, d:`${fmt(x.v)} this month with no cap. A cap around ${fmt(Math.round(x.v*projF*0.85/10)*10)} would save about ${fmt(r0(x.v*projF*0.15))}.`, amt:x.v*projF*0.15}));
+
+    return out;
+  }
+  function showAnalysis(){
+    const a = analyzeMonth(), cur=state.settings.currency;
+    $("anaTitle").textContent = "Analysis · "+segName(state.seg);
+    const it=(k,lab,x)=>`<div class="ana-it"><span class="tg ${k}">${lab}</span><div><div class="t">${esc(x.t)}</div><div class="d">${esc(x.d)}</div></div></div>`;
+    const savings = a.save.reduce((s,x)=>s+(x.amt||0),0);
+    let h = `<div class="ana-head"><div class="big">${esc(a.head.big)}</div><div class="sm">${esc(a.head.sm)}</div>${savings>=1?`<div class="sm" style="margin-top:6px;color:var(--accent);font-weight:600">Possible savings: about ${esc(fmt(Math.round(savings)))} a month</div>`:""}</div>`;
+    if(a.leak.length) h += `<div class="ana-sec">Leaks</div>`+a.leak.map(x=>it("leak","Leak",x)).join("");
+    if(a.watch.length) h += `<div class="ana-sec">Watch</div>`+a.watch.map(x=>it("watch","Watch",x)).join("");
+    if(a.save.length) h += `<div class="ana-sec">Ways to save</div>`+a.save.map(x=>it("save","Save",x)).join("");
+    if(a.good.length) h += `<div class="ana-sec">Going well</div>`+a.good.map(x=>it("good","Good",x)).join("");
+    $("anaBody").innerHTML = h;
+    $("anaModal").classList.add("show");
+  }
+  $("analyzeBtn").addEventListener("click", showAnalysis);
+  $("anaClose").addEventListener("click", ()=>$("anaModal").classList.remove("show"));
 
   // Settings modal
   let draftCats=[], draftCaps={};
