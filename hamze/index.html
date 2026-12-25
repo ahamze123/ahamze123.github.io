@@ -110,6 +110,17 @@
   .cats .c.warn .capinfo{color:var(--warn)}
   .cats .c.over .capinfo, .cats .c.over .top span:last-child{color:var(--bad)}
   .cats .c.over .b > div{background:var(--bad)!important}
+  .total .v{font-size:26px;font-weight:700;margin-top:2px;font-variant-numeric:tabular-nums}
+  .total .k{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em}
+  .total .s{display:flex;justify-content:space-between;gap:12px;font-size:12px;color:var(--muted);margin-top:2px}
+  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px}
+  .tabs button{text-align:left;padding:11px 14px;border-radius:var(--radius);border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;cursor:pointer;min-width:0}
+  .tabs .tl{display:block;font-size:13px;font-weight:600;color:var(--muted)}
+  .tabs .tv{display:block;font-size:17px;font-weight:700;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+  .tabs button[aria-selected=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+  .tabs button[aria-selected=true] .tl{color:inherit}
+  .tabs button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  @media (prefers-color-scheme: dark){ .tabs button[aria-selected=true]{color:#062b27} }
   .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;opacity:0;transition:opacity .2s;pointer-events:none}
   .toast.show{opacity:1}
   @media (max-width:520px){
@@ -150,6 +161,16 @@
     </div>
   </section>
 
+  <section class="card total">
+    <div><div class="k">Total · both tabs</div><div class="v" id="tSpent">–</div></div>
+    <div class="s"><div id="tCount"></div><div id="tPrev"></div></div>
+  </section>
+
+  <div class="tabs" id="tabs" role="tablist" aria-label="Payment type">
+    <button type="button" role="tab" data-tab="card" aria-selected="true"><span class="tl">Credit card</span><span class="tv" id="tabCard">–</span></button>
+    <button type="button" role="tab" data-tab="other" aria-selected="false"><span class="tl">Non credit card</span><span class="tv" id="tabOther">–</span></button>
+  </div>
+
   <section class="card">
     <div class="summary">
       <div class="stat"><div class="k">Spent</div><div class="v" id="sSpent">–</div><div class="s" id="sCount"></div></div>
@@ -170,6 +191,7 @@
       <div><label for="fDate">Date</label><input id="fDate" type="date" required></div>
       <div><label for="fCat">Category</label><select id="fCat"></select></div>
       <div><label for="fWho">Paid by</label><input id="fWho" list="whoList" placeholder="e.g. Amer"><datalist id="whoList"></datalist></div>
+      <div class="full"><label for="fPay">Paid with</label><select id="fPay"><option value="card">Credit card</option><option value="other">Non credit card</option></select></div>
       <div class="full"><label for="fNote">Note</label><input id="fNote" placeholder="What was it for? (optional)"></div>
       <div class="full row">
         <button class="btn" type="submit" id="submitBtn">Add</button>
@@ -263,7 +285,7 @@
         <button class="btn ghost" id="backupBtn" type="button">Download backup</button>
         <label class="btn ghost" style="margin:0;color:var(--ink);font-size:15px">Restore backup<input id="restoreFile" type="file" accept=".json,application/json" style="display:none"></label>
       </div>
-      <label for="csvIn" style="margin-top:12px">Or paste CSV (Date, Category, Amount, Currency, Paid by, Note)</label>
+      <label for="csvIn" style="margin-top:12px">Or paste CSV (Date, Category, Amount, Currency, Paid by, Note, Paid with)</label>
       <textarea id="csvIn" rows="4" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:inherit;font-size:13px"></textarea>
       <button class="btn ghost" id="csvImport" type="button" style="margin-top:8px">Import CSV</button>
     </div>
@@ -289,7 +311,8 @@
     settings: { currency: "SAR", categories: DEFAULT_CATS.slice(), caps: {} },
     editingId: null, confirmId: null, readOnly: false,
     unsubMonth: null, unsubBudget: null, unsubPeriods: null,
-allExp: [], periods: [], budgets: {}, segIdx: null, seg: null, _segs: [], _idx: 0
+allExp: [], periods: [], budgets: {}, segIdx: null, seg: null, _segs: [], _idx: 0,
+tab: "card", both: [], prevBoth: null
   };
 
   function monthKey(d){ return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0"); }
@@ -312,6 +335,14 @@ allExp: [], periods: [], budgets: {}, segIdx: null, seg: null, _segs: [], _idx: 
     save(items){ lsSet("exp.items", items); },
     budgets(){ return lsGet("exp.budgets", {}); }
   };
+
+  // ---------- Payment tabs ----------
+  // Every expense is either "card" or "other" (not credit card). Ones saved before the tabs existed count as card.
+  const TAB_NAME = { card:"Credit card", other:"Non credit card" };
+  function payOf(e){ return e && e.pay==="other" ? "other" : "card"; }
+  // Each tab has its own budget; the credit card tab keeps the budgets set before the tabs existed.
+  function budgetKey(g, tab){ return (tab==="other" ? "other-" : "")+g.key; }
+  function sumAmt(a){ return a.reduce((s,e)=>s+(Number(e.amount)||0),0); }
 
   // ---------- Data layer ----------
   // ---------- Months follow the salary day ----------
@@ -357,10 +388,13 @@ let idx = state.segIdx===null ? segs.length-1 : Math.min(state.segIdx, segs.leng
 if(idx<0) idx=0;
 const g = segs[idx];
 state.seg=g; state._segs=segs; state._idx=idx;
-state.expenses = g ? state.allExp.filter(e=>inSeg(e,g)) : [];
+state.both = g ? state.allExp.filter(e=>inSeg(e,g)) : [];
+state.expenses = state.both.filter(e=>payOf(e)===state.tab);
 const p = segs[idx-1];
-state.prevTotal = p ? state.allExp.filter(e=>inSeg(e,p)).reduce((s,e)=>s+(Number(e.amount)||0),0) : null;
-state.budget = g ? (state.budgets[g.key] ?? null) : null;
+const prevAll = p ? state.allExp.filter(e=>inSeg(e,p)) : null;
+state.prevBoth = prevAll ? sumAmt(prevAll) : null;
+state.prevTotal = prevAll ? sumAmt(prevAll.filter(e=>payOf(e)===state.tab)) : null;
+state.budget = g ? (state.budgets[budgetKey(g, state.tab)] ?? null) : null;
 render();
 }
 function subscribeMonth(){ state.confirmId=null; refresh(); }
@@ -398,7 +432,7 @@ state.periods = snap.docs.map(d=>d.data().start||d.id).filter(Boolean); refresh(
     await state.db.doc("expenses/"+id).delete();
   }
   async function saveBudget(amount){
-const key = state.seg ? state.seg.key : monthKey(new Date());
+const key = budgetKey(state.seg || {key:monthKey(new Date())}, state.tab);
 if(state.mode==="local"){ const b=local.budgets(); if(amount) b[key]=amount; else delete b[key]; lsSet("exp.budgets",b); subscribeMonth(); return; }
 if(amount) await state.db.doc("budgets/"+key).set({amount});
 else await state.db.doc("budgets/"+key).delete();
@@ -436,7 +470,16 @@ $("next").disabled = isLatest();
 const latest = state._segs[state._segs.length-1];
 $("newMonthText").textContent = (latest && !latest.cal) ? "Current month started "+dShort(latest.start, true)+". Salary in again? Start the next one." : "Salary in? Start your new month from the day it arrived.";
 $("newMonthBar").style.display = (state.readOnly || state.mode==="loading") ? "none" : "";
-    const total = state.expenses.reduce((s,e)=>s+(Number(e.amount)||0),0);
+    // both tabs together, then each tab's own counter
+    const loading = state.mode==="loading";
+    $("tSpent").textContent = loading ? "–" : fmt(sumAmt(state.both));
+    $("tCount").textContent = loading ? "" : state.both.length+" expense"+(state.both.length===1?"":"s");
+    $("tPrev").textContent = state.prevBoth ? "last month: "+fmt(state.prevBoth) : "";
+    $("tabCard").textContent = loading ? "–" : fmt(sumAmt(state.both.filter(e=>payOf(e)==="card")));
+    $("tabOther").textContent = loading ? "–" : fmt(sumAmt(state.both.filter(e=>payOf(e)==="other")));
+    document.querySelectorAll("#tabs button").forEach(b=>b.setAttribute("aria-selected", String(b.dataset.tab===state.tab)));
+
+    const total = sumAmt(state.expenses);
     $("sSpent").textContent = fmt(total);
     $("sCount").textContent = state.expenses.length+" expense"+(state.expenses.length===1?"":"s");
 
@@ -470,8 +513,10 @@ $("newMonthBar").style.display = (state.readOnly || state.mode==="loading") ? "n
     // categories
     const byCat = {};
     state.expenses.forEach(e=>{ byCat[e.category||"Other"]=(byCat[e.category||"Other"]||0)+(Number(e.amount)||0); });
+    // a category cap is one monthly limit, so it counts what both tabs spent
+    const inOther = {}; state.both.forEach(e=>{ if(payOf(e)!==state.tab){ const c=e.category||"Other"; inOther[c]=(inOther[c]||0)+(Number(e.amount)||0); } });
     const caps = state.settings.caps||{};
-    Object.keys(caps).forEach(c=>{ if(caps[c]>0 && state.settings.categories.includes(c) && !(c in byCat)) byCat[c]=0; });
+    if(state.tab==="card") Object.keys(caps).forEach(c=>{ if(caps[c]>0 && state.settings.categories.includes(c) && !(c in byCat)) byCat[c]=0; });
     const rows = Object.entries(byCat).sort((a,b)=>b[1]-a[1] || (caps[b[0]]||0)-(caps[a[0]]||0));
     const max = rows.length && rows[0][1]>0 ? rows[0][1] : 1;
     $("cats").innerHTML = rows.length ? rows.map(([c,v])=>{
@@ -479,8 +524,9 @@ $("newMonthBar").style.display = (state.readOnly || state.mode==="loading") ? "n
       if(!cap) return `
       <div class="c"><div class="top"><span>${esc(c)}</span><span>${fmt(v)} · ${total?Math.round(v/total*100):0}%</span></div>
       <div class="b"><div style="width:${v/max*100}%;background:${catColor(c)}"></div></div></div>`;
-      const pct = v/cap*100, left = cap-v, cls = left<0 ? "over" : (pct>=80 ? "warn" : "");
-      const info = left<0 ? `Over cap by ${fmt(-left)}` : `${fmt(left)} left · ${Math.round(pct)}% used`;
+      const o = inOther[c]||0, used = v+o;
+      const pct = used/cap*100, left = cap-used, cls = left<0 ? "over" : (pct>=80 ? "warn" : "");
+      const info = (o ? `${fmt(used)} with both tabs · ` : "") + (left<0 ? `Over cap by ${fmt(-left)}` : `${fmt(left)} left · ${Math.round(pct)}% used`);
       return `
       <div class="c ${cls}"><div class="top"><span>${esc(c)}</span><span>${fmt(v)} / ${fmt(cap)}<span class="capinfo">${info}</span></span></div>
       <div class="b"><div style="width:${Math.min(100,pct)}%;background:${catColor(c)}"></div></div></div>`;
@@ -492,7 +538,7 @@ $("newMonthBar").style.display = (state.readOnly || state.mode==="loading") ? "n
     const items = state.expenses.filter(e=>!f||e.category===f)
       .sort((a,b)=> (b.date||"").localeCompare(a.date||"") || (b.createdAt||0)-(a.createdAt||0));
     if(state.mode==="loading"){ $("list").innerHTML=`<div class="empty">Loading…</div>`; }
-    else if(!items.length){ $("list").innerHTML=`<div class="empty">${f?"No expenses in this category":"No expenses yet — add your first one above"}</div>`; }
+    else if(!items.length){ $("list").innerHTML=`<div class="empty">${f?"No expenses in this category":"Nothing in "+TAB_NAME[state.tab]+" this month"}</div>`; }
     else{
       let html="", last="";
       items.forEach(e=>{
@@ -510,16 +556,23 @@ $("newMonthBar").style.display = (state.readOnly || state.mode==="loading") ? "n
     }
 
     // who list
-    const names = [...new Set(state.expenses.map(e=>e.paidBy).filter(Boolean).concat(lsGet("exp.who",[])))];
+    const names = [...new Set(state.both.map(e=>e.paidBy).filter(Boolean).concat(lsGet("exp.who",[])))];
     $("whoList").innerHTML = names.map(n=>`<option value="${esc(n)}">`).join("");
 
     $("submitBtn").disabled = state.readOnly || state.mode==="loading";
   }
 
   // ---------- Form ----------
+  $("tabs").addEventListener("click", ev=>{
+    const b=ev.target.closest("button[data-tab]"); if(!b || b.dataset.tab===state.tab) return;
+    state.tab=b.dataset.tab; state.confirmId=null;
+    if(state.editingId) resetForm(); else $("fPay").value=state.tab;
+    refresh();
+  });
   function resetForm(){
     state.editingId=null;
     $("form").reset();
+    $("fPay").value = state.tab;
     $("fDate").value = (!state.seg || isLatest()) ? today() : state.seg.start;
     $("fWho").value = "";
     $("formTitle").textContent="Add expense"; $("submitBtn").textContent="Add";
@@ -532,15 +585,16 @@ $("newMonthBar").style.display = (state.readOnly || state.mode==="loading") ? "n
     if(!(amount>0)){ toast("Enter an amount"); $("fAmount").focus(); return; }
     if(!date){ toast("Pick a date"); return; }
     const who = $("fWho").value.trim();
-    const data = { amount, date, month: date.slice(0,7), category: $("fCat").value, note: $("fNote").value.trim().slice(0,200), paidBy: who.slice(0,40) };
+    const data = { amount, date, month: date.slice(0,7), category: $("fCat").value, note: $("fNote").value.trim().slice(0,200), paidBy: who.slice(0,40), pay: $("fPay").value==="other" ? "other" : "card" };
     if(who){ lsSet("exp.lastWho", who); const w=lsGet("exp.who",[]); if(!w.includes(who)){ w.push(who); lsSet("exp.who", w.slice(-10)); } }
     $("submitBtn").disabled=true;
     try{
       const wasEdit = !!state.editingId, editId = state.editingId;
       const cap = Number((state.settings.caps||{})[data.category])||0;
-      const spentAfter = cap && state.seg && inSeg(data, state.seg) ? state.expenses.filter(e=>e.id!==editId && (e.category||"Other")===data.category).reduce((s,e)=>s+(Number(e.amount)||0),0) + amount : 0;
+      const spentAfter = cap && state.seg && inSeg(data, state.seg) ? state.both.filter(e=>e.id!==editId && (e.category||"Other")===data.category).reduce((s,e)=>s+(Number(e.amount)||0),0) + amount : 0;
       await saveExpense(data, state.editingId);
       if(state.seg && !inSeg(data, state.seg)){ const tg=state._segs.find(s=>inSeg(data,s)); toast("Saved to "+(tg?segName(tg):"another month")); }
+else if(data.pay!==state.tab) toast((wasEdit?"Moved to ":"Added to ")+TAB_NAME[data.pay]);
 else if(cap && spentAfter>cap) toast(`${data.category} is over its cap by ${fmt(spentAfter-cap)}`);
 else if(cap && spentAfter>=cap*0.8) toast(`${wasEdit?"Updated":"Added"} · ${fmt(cap-spentAfter)} left in ${data.category}`);
 else toast(wasEdit?"Expense updated":"Expense added");
@@ -568,7 +622,7 @@ else toast(wasEdit?"Expense updated":"Expense added");
       state.editingId=e.id;
       $("fAmount").value=e.amount; $("fDate").value=e.date;
       if(!state.settings.categories.includes(e.category)){ state.settings.categories.push(e.category); fillCats(); }
-      $("fCat").value=e.category; $("fNote").value=e.note||""; $("fWho").value=e.paidBy||"";
+      $("fCat").value=e.category; $("fNote").value=e.note||""; $("fWho").value=e.paidBy||""; $("fPay").value=payOf(e);
       $("formTitle").textContent="Edit expense"; $("submitBtn").textContent="Save changes";
       $("cancelEdit").style.display="";
       $("form").scrollIntoView({behavior:"smooth",block:"center"});
@@ -607,17 +661,17 @@ catch(e){ note("Couldn't undo ("+(e&&e.code)+").", true); }
 
   // CSV
   $("copyCsv").addEventListener("click", async ()=>{
-    const rows=[["Date","Category","Amount","Currency","Paid by","Note"]].concat(
-      state.expenses.slice().sort((a,b)=>(a.date||"").localeCompare(b.date||"")).map(e=>[e.date,e.category,e.amount,state.settings.currency,e.paidBy||"",e.note||""]));
+    const rows=[["Date","Category","Amount","Currency","Paid by","Note","Paid with"]].concat(
+      state.both.slice().sort((a,b)=>(a.date||"").localeCompare(b.date||"")).map(e=>[e.date,e.category,e.amount,state.settings.currency,e.paidBy||"",e.note||"",TAB_NAME[payOf(e)]]));
     const csv = rows.map(r=>r.map(v=>{ const s=String(v??""); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }).join(",")).join("\n");
-    try{ await navigator.clipboard.writeText(csv); toast("CSV copied — paste into Excel or Sheets"); }
+    try{ await navigator.clipboard.writeText(csv); toast("CSV copied with both tabs — paste into Excel or Sheets"); }
     catch(e){ toast("Couldn't access the clipboard"); }
   });
 
   // Budget modal
   $("setBudget").addEventListener("click", ()=>{
     if(state.readOnly) return;
-    $("budgetModalTitle").textContent = "Budget · "+segName(state.seg);
+    $("budgetModalTitle").textContent = "Budget · "+TAB_NAME[state.tab]+" · "+segName(state.seg);
     $("budgetInput").value = state.budget||""; $("budgetModal").classList.add("show"); $("budgetInput").focus();
   });
   $("budgetCancel").addEventListener("click", ()=>$("budgetModal").classList.remove("show"));
@@ -673,15 +727,16 @@ catch(e){ note("Couldn't undo ("+(e&&e.code)+").", true); }
 
     // caps
     cats.forEach(x=>{ const cap=Number(caps[x.c])||0; if(!cap) return;
-      const xp = ESS_RX.test(x.c) ? x.v : x.v*projF;
-      if(x.v>cap) out.leak.push({t:`${x.c} is over its cap`, d:`${fmt(x.v)} spent against a ${fmt(cap)} cap (${fmt(x.v-cap)} over).`});
-      else if(xp>cap) out.watch.push({t:`${x.c} heading past its cap`, d:`${fmt(x.v)} so far of ${fmt(cap)}; at this pace it ends near ${fmt(r0(xp))}.`});
+      const cv = sum(state.both.filter(e=>(e.category||"Other")===x.c)), bt = cv>x.v ? " with both tabs" : "";
+      const xp = ESS_RX.test(x.c) ? cv : cv*projF;
+      if(cv>cap) out.leak.push({t:`${x.c} is over its cap`, d:`${fmt(cv)} spent${bt} against a ${fmt(cap)} cap (${fmt(cv-cap)} over).`});
+      else if(xp>cap) out.watch.push({t:`${x.c} heading past its cap`, d:`${fmt(cv)} so far${bt} of ${fmt(cap)}; at this pace it ends near ${fmt(r0(xp))}.`});
     });
 
     // biggest category share
     const top = cats[0];
     if(top && total>0 && top.v/total>=0.4 && cats.length>1 && !ESS_RX.test(top.c))
-      out.watch.push({t:`${top.c} is ${r0(top.v/total*100)}% of the month`, d:`${fmt(top.v)} across ${top.n} expense${top.n>1?"s":""}. This is the category where a cut moves the total most.`});
+      out.watch.push({t:`${top.c} is ${r0(top.v/total*100)}% of this tab`, d:`${fmt(top.v)} across ${top.n} expense${top.n>1?"s":""}. This is the category where a cut moves the total most.`});
 
     // repeated habits: same note (or same category with small amounts) 3+ times
     const habits = {};
@@ -695,7 +750,7 @@ catch(e){ note("Couldn't undo ("+(e&&e.code)+").", true); }
     const smallLim = Math.max(30, Math.min(100, median));
     const small = ex.filter(e=>Number(e.amount)<=smallLim);
     if(small.length>=6 && sum(small)>=total*0.08)
-      out.leak.push({t:`${small.length} small purchases add up`, d:`Each was ${fmt(r0(smallLim))} or less, but together they're ${fmt(sum(small))} (${r0(sum(small)/total*100)}% of the month).`});
+      out.leak.push({t:`${small.length} small purchases add up`, d:`Each was ${fmt(r0(smallLim))} or less, but together they're ${fmt(sum(small))} (${r0(sum(small)/total*100)}% of this tab).`});
 
     // nice-to-have spending
     if(funTotal>0){
@@ -734,7 +789,7 @@ catch(e){ note("Couldn't undo ("+(e&&e.code)+").", true); }
   }
   function showAnalysis(){
     const a = analyzeMonth(), cur=state.settings.currency;
-    $("anaTitle").textContent = "Analysis · "+segName(state.seg);
+    $("anaTitle").textContent = "Analysis · "+TAB_NAME[state.tab]+" · "+segName(state.seg);
     const it=(k,lab,x)=>`<div class="ana-it"><span class="tg ${k}">${lab}</span><div><div class="t">${esc(x.t)}</div><div class="d">${esc(x.d)}</div></div></div>`;
     const savings = a.save.reduce((s,x)=>s+(x.amt||0),0);
     let h = `<div class="ana-head"><div class="big">${esc(a.head.big)}</div><div class="sm">${esc(a.head.sm)}</div>${savings>=1?`<div class="sm" style="margin-top:6px;color:var(--accent);font-weight:600">Possible savings: about ${esc(fmt(Math.round(savings)))} a month</div>`:""}</div>`;
@@ -832,7 +887,7 @@ catch(e){ note("Couldn't undo ("+(e&&e.code)+").", true); }
     rows.forEach((r,i)=>{ const date=(r[0]||"").trim(), amount=parseFloat(r[2]);
       if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||!(amount>0)) return;
       const category=(r[1]||"Other").trim()||"Other"; if(!cats.includes(category)) cats.push(category);
-      items.push({id:"c"+Date.now()+"-"+i, createdAt:Date.now()+i, date, month:date.slice(0,7), category, amount, paidBy:(r[4]||"").trim(), note:(r[5]||"").trim()}); n++; });
+      items.push({id:"c"+Date.now()+"-"+i, createdAt:Date.now()+i, date, month:date.slice(0,7), category, amount, paidBy:(r[4]||"").trim(), note:(r[5]||"").trim(), pay:/non|not|other|cash|transfer/i.test(r[6]||"")?"other":"card"}); n++; });
     try{ await bulkPut(items); await saveSettings(Object.assign({}, state.settings, {categories:cats})); }catch(e){ note("Couldn't import ("+(e&&e.code)+").", true); return; }
     $("csvIn").value=""; $("settingsModal").classList.remove("show");
     toast(n? "Imported "+n+" expenses" : "Nothing imported — check the format"); subscribeMonth();
